@@ -32,98 +32,51 @@
 #include <ypspur/yprintf.h>
 #include <ypspur/ypspur-coordinator.h>
 
-#if HAVE_SIGLONGJMP
-sigjmp_buf ctrlc_capture;
-#elif HAVE_LONGJMP
-jmp_buf ctrlc_capture;
-#endif  // HAVE_SIGLONGJMP
+// --------------------------------------------------------------------------
+// NOTE: libypspur-coordinator used to install a process-wide SIGINT handler
+// (`emergency`) that called siglongjmp() into a jmp_buf set up on the
+// coordinator thread's stack. That design is unsafe when the library is
+// loaded into a process that has its own SIGINT strategy (e.g. a ROS 2 node
+// with rclcpp's signal handling): SIGINT can be delivered to any thread,
+// and a siglongjmp into a foreign thread's stack is rejected by glibc's
+// __longjmp_chk, crashing the whole process with "stack smashing detected".
+//
+// The symbols below are kept for ABI compatibility with older callers such
+// as the stand-alone ypspur-interpreter, but are no-ops. Shutdown is now
+// cooperative: ypsc_kill() sets g_exit_by_api, and every worker thread
+// checks this flag.
+// --------------------------------------------------------------------------
 
 #if defined(__MINGW32__)
 BOOL WINAPI win32_ctrlc_handler(DWORD type)
 {
-  fprintf(stderr, "\n");
-#ifdef HAVE_SSM
-  // SSM終了処理
-  if (!option(OPTION_WITHOUT_SSM))
-  {
-    end_ypspurSSM();
-  }
-#endif  // HAVE_SSM
+  (void)type;
   ypsc_kill();
-
   return TRUE;
-}
-#else
-void emergency(int sig)
-{
-  fprintf(stderr, "\n");
-#if HAVE_SIGLONGJMP
-  siglongjmp(ctrlc_capture, 1);
-#elif HAVE_LONGJMP
-  longjmp(ctrlc_capture, 1);
-#else
-#ifdef HAVE_SSM
-  // SSM終了処理
-  if (!option(OPTION_WITHOUT_SSM))
-  {
-    end_ypspurSSM();
-  }
-#endif  // HAVE_SSM
-  serial_close();  // simulation can be safely killed by exiting
-
-  exit(0);
-#endif  // HAVE_SIGLONGJMP
 }
 #endif  // defined(__MINGW32__)
 
 void enable_ctrlc_handling(const int enable)
 {
-#if defined(__MINGW32__)
-  if (enable)
-  {
-    if (!SetConsoleCtrlHandler(win32_ctrlc_handler, TRUE))
-    {
-      yprintf(OUTPUT_LV_ERROR, "Error: Win32 Ctrl+C handler registration failed.\n");
-    }
-  }
-  else
-  {
-    if (!SetConsoleCtrlHandler(NULL, FALSE))
-    {
-      yprintf(OUTPUT_LV_ERROR, "Error: Win32 Ctrl+C handler restoration failed.\n");
-    }
-  }
-#else
-  if (enable)
-  {
-    signal(SIGINT, emergency);
-  }
-  else
-  {
-    signal(SIGINT, SIG_DFL);
-  }
-#endif  // defined(__MINGW32__)
-}
-
-int ctrlc_setjmp()
-{
-#if HAVE_SIGLONGJMP
-  return sigsetjmp(ctrlc_capture, 1);
-#elif HAVE_LONGJMP
-  return setjmp(ctrlc_capture);
-#else
-  return 0;
-#endif  // HAVE_SIGLONGJMP
+  (void)enable;
+  // Intentionally no-op. libypspur-coordinator no longer installs a signal
+  // handler of its own; the embedding application (or stand-alone
+  // ypspur-coordinator main) is responsible for routing SIGINT to
+  // ypsc_kill() if desired.
 }
 
 #if HAVE_SIGLONGJMP
 sigjmp_buf* get_ctrlc_jmp_buf_ptr()
 {
-  return &ctrlc_capture;
+  // Returned buffer is unused by libypspur-coordinator now, but kept so
+  // legacy callers still link.
+  static sigjmp_buf unused;
+  return &unused;
 }
 #elif HAVE_LONGJMP
 jmp_buf* get_ctrlc_jmp_buf_ptr()
 {
-  return &ctrlc_capture;
+  static jmp_buf unused;
+  return &unused;
 }
 #endif  // HAVE_SIGLONGJMP

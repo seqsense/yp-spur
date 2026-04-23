@@ -42,6 +42,7 @@
 #include <ypspur/odometry_type.h>
 #include <ypspur/param.h>
 #include <ypspur/serial.h>
+#include <ypspur/shutdown.h>
 #include <ypspur/utility.h>
 #include <ypspur/yprintf.h>
 
@@ -1089,21 +1090,21 @@ void param_update(void* filename)
   struct stat prev_status;
 
   yprintf(OUTPUT_LV_INFO, "Parameter updater started. Watching %s\n", filename);
-  pthread_cleanup_push(param_update_loop_cleanup, filename);
 
   stat(filename, &prev_status);
 
-  while (1)
+  while (!g_exit_by_api)
   {
     int i;
     struct stat status;
 
     // 0.3秒に一回パラメータファイル更新をチェック
-    for (i = 0; i < 3; i++)
+    for (i = 0; i < 3 && !g_exit_by_api; i++)
     {
       yp_usleep(100000);
-      pthread_testcancel();
     }
+    if (g_exit_by_api)
+      break;
     g_param.parameter_applying = 0;
     stat(filename, &status);
 
@@ -1120,7 +1121,7 @@ void param_update(void* filename)
 
     prev_status = status;
   }
-  pthread_cleanup_pop(1);
+  param_update_loop_cleanup(filename);
 }
 
 // パラメータ適用

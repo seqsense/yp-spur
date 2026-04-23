@@ -44,6 +44,7 @@
 #include <ypspur/odometry_type.h>
 #include <ypspur/param.h>
 #include <ypspur/serial.h>
+#include <ypspur/shutdown.h>
 #include <ypspur/ssm_spur_handler.h>
 #include <ypspur/utility.h>
 #include <ypspur/yprintf.h>
@@ -508,7 +509,6 @@ void control_loop(void)
   spur = get_spur_user_param_ptr();
 
   yprintf(OUTPUT_LV_INFO, "Trajectory control loop started.\n");
-  pthread_cleanup_push(control_loop_cleanup, NULL);
 
   double last_time = get_time();
 
@@ -518,12 +518,12 @@ void control_loop(void)
   if (clock_gettime(CLOCK_MONOTONIC, &request) == -1)
   {
     yprintf(OUTPUT_LV_ERROR, "Error on clock_gettime\n");
-    static int status = EXIT_FAILURE;
-    pthread_exit(&status);
+    control_loop_cleanup(NULL);
+    return;
   }
   double last_monotonic_time = request.tv_sec + request.tv_nsec / 1000000000.0;
 #endif  // defined(HAVE_CLOCK_NANOSLEEP)
-  while (1)
+  while (!g_exit_by_api)
   {
     const double control_cycle = p(YP_PARAM_CONTROL_CYCLE, 0);
 
@@ -534,18 +534,24 @@ void control_loop(void)
 
     clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &request, 0);
 
+    if (g_exit_by_api)
+      break;
+
     struct timespec current;
     if (clock_gettime(CLOCK_MONOTONIC, &current) == -1)
     {
       yprintf(OUTPUT_LV_ERROR, "Error on clock_gettime\n");
-      static int status = EXIT_FAILURE;
-      pthread_exit(&status);
+      control_loop_cleanup(NULL);
+      return;
     }
     const double current_monotonic_time = current.tv_sec + current.tv_nsec / 1000000000.0;
     const double expected_dt = current_monotonic_time - last_monotonic_time;
     last_monotonic_time = current_monotonic_time;
 #else
     yp_usleep(control_cycle * 1000000);
+
+    if (g_exit_by_api)
+      break;
 
     const double expected_dt = control_cycle;
 #endif  // defined(HAVE_CLOCK_NANOSLEEP)
@@ -562,8 +568,8 @@ void control_loop(void)
             OUTPUT_LV_ERROR,
             "Detected system time jump back, monotonic time diff: %0.5fs, system time diff: %0.5fs\n",
             expected_dt, dt);
-        static int status = EXIT_FAILURE;
-        pthread_exit(&status);
+        control_loop_cleanup(NULL);
+        return;
       }
       if (dt_error < -p(YP_PARAM_MAX_TIME_JUMP_NEG, 0) || p(YP_PARAM_MAX_TIME_JUMP, 0) < dt_error)
       {
@@ -571,8 +577,8 @@ void control_loop(void)
             OUTPUT_LV_ERROR,
             "Detected system time jump: %0.5fs, monotonic time diff: %0.5fs, system time diff: %0.5fs\n",
             dt_error, expected_dt, dt);
-        static int status = EXIT_FAILURE;
-        pthread_exit(&status);
+        control_loop_cleanup(NULL);
+        return;
       }
     }
 
@@ -588,11 +594,8 @@ void control_loop(void)
         hook(odometry, get_error_state_ptr());
       }
     }
-
-    // スレッドの停止要求チェック
-    pthread_testcancel();
   }
-  pthread_cleanup_pop(1);
+  control_loop_cleanup(NULL);
 }
 
 // 追従軌跡に応じた処理

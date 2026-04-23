@@ -18,7 +18,6 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
-#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <strings.h>
@@ -33,6 +32,7 @@
 #include <ypspur/param.h>
 #include <ypspur/ping.h>
 #include <ypspur/serial.h>
+#include <ypspur/shutdown.h>
 #include <ypspur/signal.h>
 #include <ypspur/ssm_spur_handler.h>
 #include <ypspur/utility.h>
@@ -41,8 +41,7 @@
 #include <ypspur/yprintf.h>
 #include <ypspur/ypspur-coordinator.h>
 
-atomic_int g_simulation_exit = 0;
-atomic_int g_exit_by_api = 0;
+// g_simulation_exit / g_exit_by_api are defined in shutdown_flag.c.
 
 int ypsc_main(int argc, char* argv[])
 {
@@ -420,59 +419,46 @@ int ypsc_main(int argc, char* argv[])
       update_thread_en = 0;
     }
 
-    // オドメトリ受信ループ
-#if HAVE_SIGLONGJMP
-    if (sigsetjmp(*get_ctrlc_jmp_buf_ptr(), 1) != 0)
+    // Wait for shutdown. Each worker thread monitors g_exit_by_api and
+    // returns on its own (cooperative shutdown). ypsc_kill() sets the flag
+    // and also interrupts the blocking odometry receiver via serial_close().
+    if (!(option(OPTION_WITHOUT_DEVICE)))
     {
-      quit = 1;
+      odometry_receive_loop();
     }
     else
-#elif HAVE_LONGJMP
-    if (setjmp(*get_ctrlc_jmp_buf_ptr()) != 0)
     {
-      quit = 1;
+      while (!g_exit_by_api && !g_simulation_exit)
+      {
+        yp_usleep(100000);
+      }
+    }
+    if (!g_exit_by_api)
+    {
+      yprintf(OUTPUT_LV_INFO, "Connection to %s was closed.\n", get_param_ptr()->device_name);
     }
     else
-#endif
     {
-      enable_ctrlc_handling(1);
-      if (!(option(OPTION_WITHOUT_DEVICE)))
-      {
-        odometry_receive_loop();
-      }
-      else
-      {
-        while (!g_simulation_exit)
-        {
-          yp_usleep(1000000);
-        }
-      }
-      if (!g_exit_by_api)
-      {
-        yprintf(OUTPUT_LV_INFO, "Connection to %s was closed.\n", get_param_ptr()->device_name);
-      }
-      else
-      {
-        yprintf(OUTPUT_LV_INFO, "Connection to %s was closed by user.\n", get_param_ptr()->device_name);
-      }
+      yprintf(OUTPUT_LV_INFO, "Connection to %s was closed by user.\n", get_param_ptr()->device_name);
     }
-    enable_ctrlc_handling(0);
 
-    // 終了処理
+    // 終了処理: cooperative — worker threads exit on their own when
+    // g_exit_by_api becomes true. Just join them here.
     if (update_thread_en)
     {
-      pthread_cancel(update_thread);
       pthread_join(update_thread, NULL);
       update_thread_en = 0;
     }
     if (control_thread_en)
     {
-      pthread_cancel(control_thread);
       pthread_join(control_thread, (void**)&control_thread_status);
       control_thread_en = 0;
     }
     if (command_thread_en)
     {
+      // command_loop blocks in ipcmd.recv() which has no timeout; keeping
+      // pthread_cancel here until that path is made cooperative too.
+      // (The control/update threads are cooperative; command is IPC-only.)
       pthread_cancel(command_thread);
       pthread_join(command_thread, NULL);
       command_thread_en = 0;

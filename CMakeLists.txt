@@ -161,6 +161,7 @@ if(GTEST_FOUND)
     src/odometry.c
     src/param.c
     src/serial.c
+    src/shutdown_flag.c
     src/ssm_spur_handler.c
     src/utility.c
     src/yprintf.c
@@ -214,6 +215,7 @@ set(YPSPUR_COORDINATOR_SOURCES
   src/param.c
   src/ping.c
   src/serial.c
+  src/shutdown_flag.c
   src/signal.c
   src/ssm_spur_handler.c
   src/utility.c
